@@ -9,6 +9,8 @@ TELEGRAM_TOKEN = os.environ["TELEGRAM_TOKEN"]
 CHAT_ID = os.environ["CHAT_ID"]
 SEEN_FILE = "seen_ads.json"
 
+MAX_PRICE_EUR = 2500  # Максимална цена в евро (можеш да я сменяш по всяко време)
+
 SEARCHES = [
     {"name": "BMW 3-серия", "url": "https://www.mobile.bg/obiavi/avtomobili-dzhipove/bmw/3-seriya?sort=6", "year_from": 2005, "year_to": 2010},
     {"name": "VW Golf", "url": "https://www.mobile.bg/obiavi/avtomobili-dzhipove/vw/golf?sort=6", "year_from": 2006, "year_to": 2010},
@@ -74,6 +76,27 @@ def extract_year(text):
     return None
 
 
+def parse_number(num_str):
+    num_str = re.sub(r"[.,]\d{1,2}$", "", num_str.strip())
+    digits = re.sub(r"[^\d]", "", num_str)
+    return int(digits) if digits else None
+
+
+def extract_price_eur(price_text):
+    # Търси цена в евро (€, EUR, евро)
+    eur_match = re.search(r"(\d[\d\s.,]*)\s*(?:€|eur|евро)", price_text, re.I)
+    if eur_match:
+        return parse_number(eur_match.group(1))
+
+    # Ако е посочена само в лева, обръща я в евро
+    bgn_match = re.search(r"(\d[\d\s.,]*)\s*(?:лв\.?|bgn)", price_text, re.I)
+    if bgn_match:
+        bgn_val = parse_number(bgn_match.group(1))
+        return round(bgn_val / 1.95583) if bgn_val is not None else None
+
+    return None
+
+
 def fetch_listings(search_url):
     response = requests.get(search_url, headers=HEADERS, timeout=20)
     response.raise_for_status()
@@ -114,12 +137,11 @@ def fetch_listings(search_url):
             if price_tag:
                 price = " ".join(price_tag.get_text(" ", strip=True).split())
 
-        year = extract_year(container_text)
-
         listings[ad_id] = {
             "title": title or "Нова обява",
             "price": price,
-            "year": year,
+            "price_eur": extract_price_eur(price),
+            "year": extract_year(container_text),
             "url": full_url,
         }
 
@@ -150,7 +172,14 @@ def main():
                 continue
 
             year = ad["year"]
-            if year is not None and item["year_from"] <= year <= item["year_to"]:
+            price_eur = ad["price_eur"]
+
+            if (
+                year is not None
+                and item["year_from"] <= year <= item["year_to"]
+                and price_eur is not None
+                and price_eur <= MAX_PRICE_EUR
+            ):
                 msg = (
                     f"🚗 <b>Нова обява: {item['name']}</b>\n\n"
                     f"<b>{ad['title']}</b>\n"
@@ -169,7 +198,7 @@ def main():
     if first_run:
         save_seen_ads(seen_ads)
         send_telegram(
-            f"✅ Ботът за Mobile.bg е активен!\n"
+            f"✅ Ботът за Mobile.bg е активен (до {MAX_PRICE_EUR} €)!\n"
             f"Следя {len(SEARCHES)} модела (записани {len(seen_ads)} текущи обяви)."
         )
     elif new_found:
